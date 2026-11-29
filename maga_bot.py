@@ -1,4 +1,4 @@
-"""MagaBot — Telegram-бот-собеседник с характером (aiogram 3 + бесплатные модели OpenRouter)."""
+"""MagaBot — Telegram-бот-собеседник с характером (aiogram 3, бесплатные модели TokenRouter/OpenRouter)."""
 import asyncio
 import base64
 import io
@@ -27,11 +27,16 @@ def _env_list(name: str, default: str) -> list[str]:
 API_TOKEN = os.getenv("API_TOKEN")
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+TOKENROUTER_API_KEY = os.getenv("TOKENROUTER_API_KEY")
+TOKENROUTER_URL = os.getenv("TOKENROUTER_URL", "https://api.tokenrouter.com/v1/chat/completions")
+TR = "tokenrouter:"  # модели с этим префиксом идут через TokenRouter, остальные — через OpenRouter
 SITE_URL = os.getenv("SITE_URL", "https://github.com/dunaevx/magabot")
 
 # Только бесплатные модели. Пробуются по очереди: если одна недоступна — берётся следующая.
 # «openrouter/free» — автоматический выбор любой доступной бесплатной модели.
-MODELS = _env_list("MODELS", "google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free")
+# Основная — бесплатный DeepSeek на TokenRouter, дальше запасные бесплатные модели OpenRouter.
+MODELS = _env_list("MODELS", f"{TR}deepseek/deepseek-v4.1-flash-1017-free,"
+                             "google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free")
 if os.getenv("MODEL") and os.getenv("MODEL") not in MODELS:  # старая переменная MODEL — первой в списке
     MODELS.insert(0, os.getenv("MODEL"))
 VISION_MODELS = _env_list("VISION_MODELS",
@@ -175,20 +180,31 @@ def extract_question(message: types.Message, bot_id: int) -> str | None:
 
 # ====== Модели ======
 
+def endpoint(model: str) -> tuple[str, dict, str] | None:
+    """(url, заголовки, имя модели) или None, если для провайдера нет ключа."""
+    if model.startswith(TR):
+        if not TOKENROUTER_API_KEY:
+            return None
+        return TOKENROUTER_URL, {"Authorization": f"Bearer {TOKENROUTER_API_KEY}",
+                                 "Content-Type": "application/json"}, model[len(TR):]
+    if not OPENROUTER_API_KEY:
+        return None
+    return OPENROUTER_URL, {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json",
+                            "HTTP-Referer": SITE_URL, "X-Title": "MagaBot"}, model
+
+
 async def call_models(models: list[str], messages: list[dict], temperature: float = 0.9) -> str:
     """Пробует модели по очереди и возвращает первый непустой ответ."""
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": SITE_URL,
-        "X-Title": "MagaBot",
-    }
     rate_limited = False
-    last_error = "нет моделей"
+    last_error = "нет доступных моделей (проверьте ключи API)"
     for model in models:
-        payload = {"model": model, "messages": messages, "temperature": temperature}
+        target = endpoint(model)
+        if target is None:
+            continue
+        url, headers, name = target
+        payload = {"model": name, "messages": messages, "temperature": temperature}
         try:
-            async with session.post(OPENROUTER_URL, headers=headers, json=payload) as resp:
+            async with session.post(url, headers=headers, json=payload) as resp:
                 if resp.status != 200:
                     body = await resp.text()
                     rate_limited |= resp.status == 429
@@ -465,7 +481,10 @@ async def handle_voice(message: types.Message, bot: Bot):
 async def on_startup(bot: Bot):
     global session
     session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT))
-    log.info("Бот запущен. Модели: %s; фото: %s; голос: %s", MODELS, VISION_MODELS, AUDIO_MODELS)
+    usable = [m for m in MODELS if endpoint(m)]
+    log.info("Бот запущен. Модели: %s; фото: %s; голос: %s", usable, VISION_MODELS, AUDIO_MODELS)
+    if not TOKENROUTER_API_KEY:
+        log.warning("TOKENROUTER_API_KEY не задан — DeepSeek пропускается, работают только модели OpenRouter")
 
 
 async def on_shutdown(bot: Bot):
@@ -475,9 +494,10 @@ async def on_shutdown(bot: Bot):
 
 
 async def main():
-    missing = [name for name in ("API_TOKEN", "OPENROUTER_API_KEY") if not os.getenv(name)]
-    if missing:
-        raise SystemExit("Не заданы переменные окружения: " + ", ".join(missing))
+    if not API_TOKEN:
+        raise SystemExit("Не задана переменная окружения API_TOKEN")
+    if not (TOKENROUTER_API_KEY or OPENROUTER_API_KEY):
+        raise SystemExit("Нужен хотя бы один ключ: TOKENROUTER_API_KEY или OPENROUTER_API_KEY")
     bot = Bot(token=API_TOKEN)
     dp.startup.register(on_startup)
     dp.shutdown.register(on_shutdown)
