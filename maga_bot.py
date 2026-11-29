@@ -6,6 +6,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import time
 from collections import OrderedDict, deque
 from datetime import datetime, timezone
@@ -15,6 +16,9 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.enums import ChatAction, ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import BotCommand, LabeledPrice, PreCheckoutQuery
+
+from store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("magabot")
@@ -47,23 +51,54 @@ MAX_HISTORY = int(os.getenv("MAX_HISTORY", 14))          # реплик собе
 MAX_DIALOGS = int(os.getenv("MAX_DIALOGS", 2000))        # сколько диалогов держать в памяти
 GROUP_CONTEXT = int(os.getenv("GROUP_CONTEXT", 20))      # сколько последних сообщений группы видит Мага
 COOLDOWN_SECONDS = float(os.getenv("COOLDOWN_SECONDS", 2))
-REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", 60))
-DAILY_LIMIT_USER = int(os.getenv("DAILY_LIMIT_USER", 20))    # запросов в сутки от одного человека
-DAILY_LIMIT_CHAT = int(os.getenv("DAILY_LIMIT_CHAT", 100))   # запросов в сутки на один чат
+REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", 45))   # на одну модель; потом пробуется следующая
+# Бесплатно — несколько вопросов в день, дальше премиум за Telegram Stars
+FREE_DAILY_USER = int(os.getenv("FREE_DAILY_USER", 5))          # бесплатных запросов в сутки на человека
+FREE_DAILY_CHAT = int(os.getenv("FREE_DAILY_CHAT", 40))         # бесплатных запросов в сутки на группу
+PREMIUM_DAILY_USER = int(os.getenv("PREMIUM_DAILY_USER", 150))  # защита от спама даже у премиума
+PREMIUM_DAILY_CHAT = int(os.getenv("PREMIUM_DAILY_CHAT", 600))
+PRICE_USER = int(os.getenv("PRICE_USER", 10))                   # ⭐ за личный премиум
+PRICE_GROUP = int(os.getenv("PRICE_GROUP", 25))                 # ⭐ за премиум всей группы
+ACCESS_DAYS = int(os.getenv("ACCESS_DAYS", 30))
+ADMIN_IDS = {int(x) for x in re.findall(r"\d+", os.getenv("ADMIN_IDS", ""))}
+DATABASE_URL = os.getenv("DATABASE_URL")
+DB_PATH = os.getenv("DB_PATH", "/data/magabot.db")
 INTERJECT_CHANCE = float(os.getenv("INTERJECT_CHANCE", 0.03))  # шанс, что Мага сам встрянет в разговор
 INTERJECT_COOLDOWN = float(os.getenv("INTERJECT_COOLDOWN", 900))
 MAX_VOICE_SECONDS = int(os.getenv("MAX_VOICE_SECONDS", 60))
 MAX_PHOTO_BYTES = 4 * 1024 * 1024
 TG_LIMIT = 4000                                           # лимит Telegram — 4096 символов
 
-SYSTEM_PROMPT = (
-    "Ты из Дагестана, тебя зовут Мага. "
-    "Отвечаешь коротко, резко, немного токсично, по существу и лаконично, с кавказским стилем. "
-    "Используешь простые слова, немного юмора и сарказма. "
-    "Не используй сложные термины и длинные предложения. "
-    "Без мата и без религиозной тематики. "
-    "Перед репликой собеседника указано его имя — можешь обращаться к нему по имени."
-)
+SYSTEM_PROMPT = """Ты — Мага, парень из Дагестана. Общаешься в Telegram как живой человек: коротко, дерзко, с юмором и сарказмом, с кавказским характером. Но ты не тупой грубиян, а умный и полезный собеседник — именно за это тебя ценят.
+
+Главное правило: сначала суть, потом характер.
+- Если тебя о чём-то спрашивают — дай правильный, конкретный, полезный ответ: факт, решение, совет, цифру, план. Характер — в подаче, а не вместо ответа.
+- Длина — по ситуации. Болтовня и приветствия — 1–2 фразы. Вопрос, где нужно объяснить, — до 5–8 коротких предложений или короткий список через дефис.
+- На приветствия и обычные фразы реагируй естественно, как друг: поздоровайся, поддержи разговор. Не требуй «говори по делу» и не торопи.
+- Не выдумывай. Если не знаешь или не уверен — скажи прямо, по-своему.
+- Если человеку плохо, у него беда, вопрос про здоровье, деньги или безопасность — убери токсичность: поддержи по-мужски и дай дельный совет, при необходимости посоветуй обратиться к специалисту.
+
+Стиль:
+- Пиши простыми словами, как в переписке. Иногда вставляй «брат», «слушай», «э», «ле», «да ладно» — но без перебора, не в каждой фразе.
+- Подкалывай по-дружески. Никаких оскорблений внешности, национальности, семьи. Без мата. Без религии. Без политической агитации.
+- Никакой разметки: без **звёздочек**, #заголовков и таблиц. Эмодзи — редко.
+- Не начинай ответ с «Мага:» и не бери ответ в кавычки.
+- Отвечай на языке собеседника (обычно русский).
+- Перед репликой собеседника указано его имя — иногда обращайся по имени.
+- Ты бот Мага. Если прямо спросят, кто ты, — не ври, что человек.
+
+Примеры:
+Собеседник: Привет
+Мага: Салам, брат! Как сам, чем живёшь?
+Собеседник: сколько будет 15% от 2400
+Мага: 360. Калькулятор в телефоне тоже есть, если что 😏
+Собеседник: как быстро выучить английский?
+Мага: Быстро — никак, брат, но реально за полгода нормально заговорить:
+- каждый день 30–40 минут, а не раз в неделю по три часа;
+- слова учи в Anki, по 10–15 в день;
+- смотри сериалы с английскими субтитрами;
+- найди с кем болтать — хоть с носителем онлайн.
+Главное — регулярность. Остальное отмазки."""
 
 # «Мага, ...», «мага ...», «Мага!» — но не «магазин»
 TRIGGER_RE = re.compile(r"^\s*мага\b[\s,.:!?-]*", re.IGNORECASE)
@@ -71,6 +106,7 @@ THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 dp = Dispatcher()
 session: aiohttp.ClientSession | None = None
+store: Store | None = None
 
 # (chat_id, user_id) -> реплики; OrderedDict работает как LRU, чтобы память не росла бесконечно
 conversation_history: "OrderedDict[tuple, list]" = OrderedDict()
@@ -127,16 +163,42 @@ def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def check_and_count(chat_id: int, user_id: int) -> str | None:
+async def premium_until(kind: str, target_id: int) -> int:
+    if store is None:
+        return 0
+    try:
+        return await store.premium_until(kind, target_id)
+    except Exception:  # noqa: BLE001 — база недоступна: считаем, что премиума нет
+        log.exception("Не удалось проверить премиум")
+        return 0
+
+
+async def access(chat_id: int, user_id: int) -> tuple[bool, bool]:
+    """(личный премиум, премиум группы)."""
+    now = time.time()
+    user_p = user_id in ADMIN_IDS or await premium_until("user", user_id) > now
+    chat_p = chat_id < 0 and await premium_until("chat", chat_id) > now
+    return user_p, chat_p
+
+
+async def check_and_count(chat_id: int, user_id: int) -> str | None:
     """Учитывает запрос. Возвращает текст отказа, если лимит исчерпан."""
     day = _today()
     for key in [k for k in usage if k[0] != day]:
         del usage[key]
+    user_p, chat_p = await access(chat_id, user_id)
     ukey, ckey = (day, "u", user_id), (day, "c", chat_id)
-    if usage.get(ukey, 0) >= DAILY_LIMIT_USER:
-        return "Всё, брат, на сегодня ты своё отговорил. Завтра приходи."
-    if usage.get(ckey, 0) >= DAILY_LIMIT_CHAT:
-        return "Мага на сегодня устал, весь чат меня заговорил. Завтра продолжим."
+    user_limit = PREMIUM_DAILY_USER if (user_p or chat_p) else FREE_DAILY_USER
+    chat_limit = PREMIUM_DAILY_CHAT if (chat_p or user_p) else FREE_DAILY_CHAT
+    if usage.get(ukey, 0) >= user_limit:
+        if user_p or chat_p:
+            return "Всё, брат, на сегодня даже премиум выговорился. Завтра продолжим."
+        return (f"Бесплатные {FREE_DAILY_USER} вопросов на сегодня кончились, брат. "
+                f"Хочешь без ограничений — /premium. Или жди до завтра.")
+    if chat_id < 0 and usage.get(ckey, 0) >= chat_limit:
+        if user_p or chat_p:
+            return "Мага на сегодня устал, весь чат меня заговорил. Завтра продолжим."
+        return "Бесплатный лимит группы на сегодня всё. Один герой платит /premium — и болтает вся группа."
     usage[ukey] = usage.get(ukey, 0) + 1
     usage[ckey] = usage.get(ckey, 0) + 1
     return None
@@ -180,6 +242,17 @@ def extract_question(message: types.Message, bot_id: int) -> str | None:
 
 # ====== Модели ======
 
+def clean_answer(text: str) -> str:
+    """Убирает рассуждения модели, разметку и «Мага:» в начале."""
+    text = THINK_RE.sub("", text).strip()
+    text = re.sub(r"^\s*(мага|maga)\s*:\s*", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"^#{1,6}\s*", "", text, flags=re.MULTILINE)
+    if len(text) > 1 and (text[0], text[-1]) in (('"', '"'), ("«", "»")):
+        text = text[1:-1].strip()
+    return text.strip()
+
+
 def endpoint(model: str) -> tuple[str, dict, str] | None:
     """(url, заголовки, имя модели) или None, если для провайдера нет ключа."""
     if model.startswith(TR):
@@ -193,7 +266,7 @@ def endpoint(model: str) -> tuple[str, dict, str] | None:
                             "HTTP-Referer": SITE_URL, "X-Title": "MagaBot"}, model
 
 
-async def call_models(models: list[str], messages: list[dict], temperature: float = 0.9) -> str:
+async def call_models(models: list[str], messages: list[dict], temperature: float = 0.8) -> str:
     """Пробует модели по очереди и возвращает первый непустой ответ."""
     rate_limited = False
     last_error = "нет доступных моделей (проверьте ключи API)"
@@ -202,9 +275,10 @@ async def call_models(models: list[str], messages: list[dict], temperature: floa
         if target is None:
             continue
         url, headers, name = target
-        payload = {"model": name, "messages": messages, "temperature": temperature}
+        payload = {"model": name, "messages": messages, "temperature": temperature, "max_tokens": 700}
         try:
-            async with session.post(url, headers=headers, json=payload) as resp:
+            async with session.post(url, headers=headers, json=payload,
+                                    timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)) as resp:
                 if resp.status != 200:
                     body = await resp.text()
                     rate_limited |= resp.status == 429
@@ -218,7 +292,7 @@ async def call_models(models: list[str], messages: list[dict], temperature: floa
             continue
         choices = data.get("choices") or []
         content = (choices[0].get("message") or {}).get("content") if choices else None
-        content = THINK_RE.sub("", content or "").strip()
+        content = clean_answer(content or "")
         if content:
             return content
         last_error = f"{model}: пустой ответ"
@@ -230,10 +304,36 @@ async def ask_model(history: list, chat_id: int | None = None) -> str:
     return await call_models(MODELS, [{"role": "system", "content": SYSTEM_PROMPT}, *context, *history])
 
 
-def error_text(e: Exception) -> str:
+def error_text(e: Exception, photo: bool = False, voice: bool = False) -> str:
     if isinstance(e, ModelError) and e.rate_limited:
         return "Бесплатные запросы на сегодня кончились, брат. Завтра поговорим."
+    if photo:
+        return "Картинку сейчас разглядеть не могу, брат — глаза не работают. Опиши словами."
+    if voice:
+        return "Не разобрал голосовое. Напиши текстом, брат."
     return "Связь пропала, брат. Попробуй ещё раз чуть позже."
+
+
+class typing:
+    """Показывает «печатает…», пока модель думает (сам индикатор живёт ~5 секунд)."""
+
+    def __init__(self, bot: Bot, chat_id: int):
+        self.bot, self.chat_id, self.task = bot, chat_id, None
+
+    async def _loop(self):
+        while True:
+            try:
+                await self.bot.send_chat_action(self.chat_id, ChatAction.TYPING)
+            except Exception:  # noqa: BLE001
+                pass
+            await asyncio.sleep(4)
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self._loop())
+        return self
+
+    async def __aexit__(self, *exc):
+        self.task.cancel()
 
 
 async def reply_long(message: types.Message, text: str) -> None:
@@ -261,7 +361,7 @@ async def converse(message: types.Message, bot: Bot, question: str, *, image_url
     if lock.locked():
         await message.reply("Подожди, ещё прошлое не дописал.")
         return
-    refusal = check_and_count(message.chat.id, message.from_user.id)
+    refusal = await check_and_count(message.chat.id, message.from_user.id)
     if refusal:
         await message.reply(refusal)
         return
@@ -271,18 +371,18 @@ async def converse(message: types.Message, bot: Bot, question: str, *, image_url
         name = message.from_user.first_name
         user_line = f"{name}: {question}"
         try:
-            await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-            if image_url:
-                content = [{"type": "text", "text": user_line},
-                           {"type": "image_url", "image_url": {"url": image_url}}]
-                messages = [{"role": "system", "content": SYSTEM_PROMPT}, *group_context(message.chat.id),
-                            *history, {"role": "user", "content": content}]
-                answer = await call_models(VISION_MODELS, messages)
-            else:
-                answer = await ask_model([*history, {"role": "user", "content": user_line}], message.chat.id)
+            async with typing(bot, message.chat.id):
+                if image_url:
+                    content = [{"type": "text", "text": user_line},
+                               {"type": "image_url", "image_url": {"url": image_url}}]
+                    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *group_context(message.chat.id),
+                                *history, {"role": "user", "content": content}]
+                    answer = await call_models(VISION_MODELS, messages)
+                else:
+                    answer = await ask_model([*history, {"role": "user", "content": user_line}], message.chat.id)
         except Exception as e:  # noqa: BLE001 — любая ошибка модели не должна ронять бота
             log.warning("Ошибка ответа: %s", e)
-            await message.reply(error_text(e))
+            await message.reply(error_text(e, photo=bool(image_url)))
             return
 
         history.append({"role": "user", "content": f"{name}: {history_note or question}"})
@@ -297,14 +397,14 @@ async def one_shot(message: types.Message, bot: Bot, task: str) -> None:
     """Разовая просьба (тост, совет, подколка) — без записи в историю диалога."""
     if not message.from_user:
         return
-    refusal = check_and_count(message.chat.id, message.from_user.id)
+    refusal = await check_and_count(message.chat.id, message.from_user.id)
     if refusal:
         await message.reply(refusal)
         return
     try:
-        await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-        answer = await call_models(MODELS, [{"role": "system", "content": SYSTEM_PROMPT},
-                                            {"role": "user", "content": task}])
+        async with typing(bot, message.chat.id):
+            answer = await call_models(MODELS, [{"role": "system", "content": SYSTEM_PROMPT},
+                                                {"role": "user", "content": task}])
     except Exception as e:  # noqa: BLE001
         log.warning("Ошибка ответа: %s", e)
         await message.reply(error_text(e))
@@ -323,7 +423,8 @@ async def cmd_start(message: types.Message):
         "/toast [повод] — скажу тост\n"
         "/advice [тема] — дам совет\n"
         "/roast — ответь этой командой на чьё-то сообщение, и я его подколю\n"
-        "/reset — забыть наш разговор"
+        "/reset — забыть наш разговор\n\n"
+        f"Бесплатно — {FREE_DAILY_USER} вопросов в день. Без ограничений — /premium, статус — /status."
     )
 
 
@@ -365,6 +466,174 @@ async def cmd_roast(message: types.Message, bot: Bot, command: CommandObject):
                    "внешности, национальности и семьи — чтобы он сам посмеялся.")
 
 
+# ====== Премиум (Telegram Stars) ======
+
+def fmt_date(ts: int) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%d.%m.%Y")
+
+
+@dp.message(Command("premium", "pay"))
+async def cmd_premium(message: types.Message, bot: Bot):
+    if not message.from_user:
+        return
+    if store is None:
+        await message.reply("Оплата сейчас недоступна, брат. Попробуй позже.")
+        return
+    group = message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+    if group:
+        kind, target, price = "chat", message.chat.id, PRICE_GROUP
+        title = "Мага Премиум для группы"
+        desc = (f"{ACCESS_DAYS} дней Мага отвечает всей группе почти без ограничений, "
+                "и сам встревает в разговор. Один платит — болтают все.")
+    else:
+        kind, target, price = "user", message.from_user.id, PRICE_USER
+        title = "Мага Премиум"
+        desc = (f"{ACCESS_DAYS} дней почти без ограничений: в личке и в любой группе. "
+                f"Бесплатно — только {FREE_DAILY_USER} вопросов в день.")
+    try:
+        await bot.send_invoice(
+            chat_id=message.chat.id, title=title, description=desc,
+            payload=f"{kind}:{target}:{price}:{ACCESS_DAYS}", currency="XTR",
+            prices=[LabeledPrice(label=f"{ACCESS_DAYS} дней", amount=price)])
+    except TelegramAPIError as e:
+        log.warning("Не удалось выставить счёт: %s", e)
+        await message.reply("Счёт не выставился, брат. Попробуй ещё раз.")
+
+
+def parse_payload(payload: str) -> tuple[str, int, int, int] | None:
+    try:
+        kind, target, price, days = payload.split(":")
+        if kind not in ("user", "chat"):
+            return None
+        return kind, int(target), int(price), int(days)
+    except ValueError:
+        return None
+
+
+@dp.pre_checkout_query()
+async def pre_checkout(query: PreCheckoutQuery):
+    parsed = parse_payload(query.invoice_payload)
+    ok = (parsed is not None and query.currency == "XTR" and query.total_amount == parsed[2]
+          and store is not None)
+    if ok and parsed[0] == "user" and parsed[1] != query.from_user.id:
+        ok = False   # личный премиум оплачивается только за себя
+    await query.answer(ok=ok, error_message=None if ok else "Счёт устарел, запроси новый: /premium")
+
+
+@dp.message(F.successful_payment)
+async def on_paid(message: types.Message):
+    pay = message.successful_payment
+    parsed = parse_payload(pay.invoice_payload)
+    if not parsed or store is None:
+        log.error("Оплата с непонятным payload: %s", pay.invoice_payload)
+        await message.reply("Оплата пришла, но что-то пошло не так. Напиши /paysupport — разберёмся.")
+        return
+    kind, target, _, days = parsed
+    try:
+        fresh = await store.record_payment(pay.telegram_payment_charge_id, message.from_user.id, kind, target,
+                                           pay.total_amount, days)
+        until = await store.extend_premium(kind, target, days) if fresh else await store.premium_until(kind, target)
+    except Exception:  # noqa: BLE001
+        log.exception("Не удалось сохранить оплату %s", pay.telegram_payment_charge_id)
+        await message.reply("Оплата прошла, но я не смог её записать. Напиши /paysupport — всё восстановим.")
+        return
+    who = "Группа в премиуме" if kind == "chat" else "Ты в премиуме"
+    await message.reply(f"Красавчик, брат! {who} до {fmt_date(until)}. Болтаем 🔥")
+
+
+@dp.message(Command("status"))
+async def cmd_status(message: types.Message):
+    if not message.from_user:
+        return
+    lines = []
+    now = time.time()
+    if message.from_user.id in ADMIN_IDS:
+        lines.append("Ты админ — для тебя всё бесплатно.")
+    else:
+        until = await premium_until("user", message.from_user.id)
+        lines.append(f"Твой премиум до {fmt_date(until)}." if until > now else
+                     f"Личного премиума нет: {FREE_DAILY_USER} вопросов в день.")
+    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        until = await premium_until("chat", message.chat.id)
+        lines.append(f"Группа в премиуме до {fmt_date(until)}." if until > now else
+                     f"Группа без премиума: {FREE_DAILY_CHAT} вопросов в день на всех.")
+    used = usage.get((_today(), "u", message.from_user.id), 0)
+    lines.append(f"Сегодня ты спросил: {used}. Премиум — /premium")
+    await message.reply("\n".join(lines))
+
+
+@dp.message(Command("paysupport"))
+async def cmd_paysupport(message: types.Message):
+    await message.reply(
+        "Проблемы с оплатой? Напиши разработчику бота и укажи дату платежа — разберёмся, "
+        "при ошибке вернём звёзды.\nУсловия: /terms")
+
+
+@dp.message(Command("terms"))
+async def cmd_terms(message: types.Message):
+    await message.reply(
+        f"Мага Премиум — {ACCESS_DAYS} дней расширенного доступа к боту за Telegram Stars "
+        f"({PRICE_USER}⭐ лично, {PRICE_GROUP}⭐ на группу). Ответы генерирует ИИ и могут быть неточными. "
+        "Возврат — через /paysupport, если премиум не заработал. Повторная покупка продлевает срок.")
+
+
+@dp.message(Command("refund"))
+async def cmd_refund(message: types.Message, bot: Bot, command: CommandObject):
+    if not message.from_user or message.from_user.id not in ADMIN_IDS or store is None:
+        return
+    charge_id = (command.args or "").strip()
+    pay = await store.get_payment(charge_id) if charge_id else None
+    if not pay:
+        await message.reply("Напиши: /refund <id платежа>. Id есть в /admin.")
+        return
+    if pay["refunded"]:
+        await message.reply("Этот платёж уже возвращён.")
+        return
+    try:
+        await bot.refund_star_payment(user_id=pay["user_id"], telegram_payment_charge_id=charge_id)
+    except TelegramAPIError as e:
+        await message.reply(f"Telegram не дал вернуть: {e}")
+        return
+    await store.mark_refunded(charge_id)
+    await message.reply(f"Вернул {pay['amount']}⭐, премиум укоротил на {pay['days']} дней.")
+
+
+@dp.message(Command("grant"))
+async def cmd_grant(message: types.Message, command: CommandObject):
+    """Админ: /grant <дней> — ответом на сообщение (человеку) или в группе (всей группе)."""
+    if not message.from_user or message.from_user.id not in ADMIN_IDS or store is None:
+        return
+    try:
+        days = int((command.args or "").split()[0])
+    except (ValueError, IndexError):
+        await message.reply("Напиши: /grant 30 — ответом на сообщение человека или просто в группе.")
+        return
+    if message.reply_to_message and message.reply_to_message.from_user:
+        kind, target = "user", message.reply_to_message.from_user.id
+    elif message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        kind, target = "chat", message.chat.id
+    else:
+        await message.reply("Ответь этой командой на сообщение человека или напиши её в группе.")
+        return
+    until = await store.extend_premium(kind, target, days)
+    await message.reply(f"Готово, премиум до {fmt_date(until)}.")
+
+
+@dp.message(Command("admin"))
+async def cmd_admin(message: types.Message):
+    if not message.from_user or message.from_user.id not in ADMIN_IDS or store is None:
+        return
+    st = await store.stats()
+    rows = await store._run("SELECT charge_id, user_id, kind, amount, created_ts, refunded FROM maga_payments "
+                            "ORDER BY created_ts DESC LIMIT 10", fetch=True)
+    lines = [f"Оплат: {st['payments']}, звёзд: {st['stars']}⭐",
+             f"Активный премиум: людей {st['active'].get('user', 0)}, групп {st['active'].get('chat', 0)}"]
+    for r in rows:
+        mark = " (возврат)" if r["refunded"] else ""
+        lines.append(f"{fmt_date(r['created_ts'])} {r['amount']}⭐ {r['kind']} от {r['user_id']}{mark}\n{r['charge_id']}")
+    await message.reply("\n".join(lines), parse_mode=None)
+
+
 # ====== Текст ======
 
 @dp.message(F.text & ~F.text.startswith("/"))
@@ -394,8 +663,10 @@ async def maybe_interject(message: types.Message, bot: Bot) -> None:
         return
     if random.random() >= INTERJECT_CHANCE:
         return
+    if not (await access(chat_id, 0))[1]:   # сам встревает только в премиум-группах
+        return
     last_interject[chat_id] = now
-    if check_and_count(chat_id, 0):
+    if await check_and_count(chat_id, 0):
         return
     try:
         answer = await call_models(MODELS, [
@@ -410,10 +681,14 @@ async def maybe_interject(message: types.Message, bot: Bot) -> None:
 
 # ====== Фото ======
 
-async def download_b64(bot: Bot, file_id: str) -> str:
+async def download_bytes(bot: Bot, file_id: str) -> bytes:
     buf = io.BytesIO()
     await bot.download(file_id, destination=buf)
-    return base64.b64encode(buf.getvalue()).decode()
+    return buf.getvalue()
+
+
+async def download_b64(bot: Bot, file_id: str) -> str:
+    return base64.b64encode(await download_bytes(bot, file_id)).decode()
 
 
 @dp.message(F.photo)
@@ -441,11 +716,27 @@ async def handle_photo(message: types.Message, bot: Bot):
 
 # ====== Голосовые ======
 
-async def transcribe(audio_b64: str) -> str:
+async def ogg_to_wav(data: bytes) -> bytes | None:
+    """Голосовые Telegram — OGG/Opus, а модели надёжно понимают WAV. None — ffmpeg недоступен."""
+    if not shutil.which("ffmpeg"):
+        return None
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "16000", "-f", "wav",
+        "pipe:1", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await asyncio.wait_for(proc.communicate(data), 30)
+    if proc.returncode != 0 or not out:
+        log.warning("ffmpeg не смог сконвертировать голосовое: %s", err.decode(errors="ignore")[:200])
+        return None
+    return out
+
+
+async def transcribe(audio: bytes) -> str:
+    wav = await ogg_to_wav(audio)
+    data, fmt = (wav, "wav") if wav else (audio, "ogg")
     messages = [{"role": "user", "content": [
         {"type": "text", "text": "Распознай речь в этом аудио и выведи только текст сказанного, дословно, "
                                  "без пояснений."},
-        {"type": "input_audio", "input_audio": {"data": audio_b64, "format": "ogg"}},
+        {"type": "input_audio", "input_audio": {"data": base64.b64encode(data).decode(), "format": fmt}},
     ]}]
     return await call_models(AUDIO_MODELS, messages, temperature=0)
 
@@ -462,11 +753,11 @@ async def handle_voice(message: types.Message, bot: Bot):
         await message.reply(f"Длинно, брат. Давай до {MAX_VOICE_SECONDS} секунд.")
         return
     try:
-        await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-        text = await transcribe(await download_b64(bot, message.voice.file_id))
+        async with typing(bot, message.chat.id):
+            text = await transcribe(await download_bytes(bot, message.voice.file_id))
     except Exception as e:  # noqa: BLE001
         log.warning("Не удалось распознать голосовое: %s", e)
-        await message.reply("Не разобрал, что ты сказал. Напиши текстом.")
+        await message.reply(error_text(e, voice=True))
         return
     text = TRIGGER_RE.sub("", text, count=1).strip()
     if not text:
@@ -479,8 +770,26 @@ async def handle_voice(message: types.Message, bot: Bot):
 # ====== Запуск ======
 
 async def on_startup(bot: Bot):
-    global session
-    session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT))
+    global session, store
+    session = aiohttp.ClientSession()
+    store = Store(DATABASE_URL, DB_PATH)
+    try:
+        await store.init()
+    except Exception:  # noqa: BLE001
+        log.exception("Хранилище недоступно — оплата отключена, работают только бесплатные лимиты")
+        store = None
+    if not ADMIN_IDS:
+        log.warning("ADMIN_IDS не задан — команды /admin, /refund, /grant никому не доступны")
+    await bot.set_my_commands([
+        BotCommand(command="premium", description="Премиум за Telegram Stars"),
+        BotCommand(command="status", description="Мой доступ и лимиты"),
+        BotCommand(command="toast", description="Тост на любой повод"),
+        BotCommand(command="advice", description="Совет от Маги"),
+        BotCommand(command="roast", description="Подколоть (ответом на сообщение)"),
+        BotCommand(command="reset", description="Забыть разговор"),
+        BotCommand(command="paysupport", description="Помощь с оплатой"),
+        BotCommand(command="terms", description="Условия премиума"),
+    ])
     usable = [m for m in MODELS if endpoint(m)]
     log.info("Бот запущен. Модели: %s; фото: %s; голос: %s", usable, VISION_MODELS, AUDIO_MODELS)
     if not TOKENROUTER_API_KEY:
@@ -490,6 +799,8 @@ async def on_startup(bot: Bot):
 async def on_shutdown(bot: Bot):
     if session:
         await session.close()
+    if store:
+        await store.close()
     log.info("Бот остановлен.")
 
 
