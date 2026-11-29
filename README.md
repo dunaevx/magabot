@@ -1,6 +1,6 @@
 # MagaBot
 
-Telegram-бот «Мага» — собеседник с характером. Работает только на бесплатных моделях OpenRouter.
+Telegram-бот «Мага» — собеседник с характером. Работает только на бесплатных моделях: основная — DeepSeek V4.1 Flash на TokenRouter, запасные — бесплатные модели OpenRouter (они же разбирают фото и голосовые).
 
 ## Как с ним говорить
 
@@ -26,8 +26,9 @@ docker run -d --restart unless-stopped \
 | Переменная | По умолчанию | Что делает |
 |---|---|---|
 | `API_TOKEN` | — | токен бота (обязательно) |
-| `OPENROUTER_API_KEY` | — | ключ OpenRouter (обязательно) |
-| `MODELS` | `google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free` | модели для текста, пробуются по очереди |
+| `TOKENROUTER_API_KEY` | — | ключ TokenRouter для DeepSeek (без него DeepSeek пропускается) |
+| `OPENROUTER_API_KEY` | — | ключ OpenRouter: запасные модели, фото и голосовые |
+| `MODELS` | `tokenrouter:deepseek/deepseek-v4.1-flash-1017-free,google/gemma-4-31b-it:free,…,openrouter/free` | модели для текста, пробуются по очереди; префикс `tokenrouter:` — через TokenRouter |
 | `VISION_MODELS` | `google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free` | модели для фото |
 | `AUDIO_MODELS` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | модель для распознавания голосовых |
 | `DAILY_LIMIT_USER` | 20 | запросов в сутки от одного человека |
