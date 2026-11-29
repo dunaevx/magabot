@@ -70,14 +70,15 @@ class Store:
     async def _run(self, sql: str, *args, fetch: bool = False):
         if self.pg:
             import asyncpg
-            for attempt in range(1, 5):
+            for attempt in range(1, PG_ATTEMPTS + 1):
                 try:
                     if fetch:
                         return [dict(r) for r in await self.pg.fetch(self._pg_sql(sql), *args)]
                     await self.pg.execute(self._pg_sql(sql), *args)
                     return None
-                except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError) as e:
-                    if attempt == 4:
+                except (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError,
+                        asyncpg.InterfaceError) as e:
+                    if attempt == PG_ATTEMPTS:
                         raise
                     log.info("Повтор запроса к Postgres (%s)", e)
                     await asyncio.sleep(PG_RETRY_DELAY)
