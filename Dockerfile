@@ -6,13 +6,16 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # Сначала зависимости — так Docker кэширует слой и не переустанавливает их при каждом изменении кода
+# ffmpeg — конвертация голосовых OGG -> WAV
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY maga_bot.py .
+COPY *.py ./
 
 # Не запускаем бота от root
-RUN useradd --create-home bot
+RUN useradd --create-home bot && mkdir -p /data && chown bot /data
 USER bot
 
 # Токены передаются при запуске:

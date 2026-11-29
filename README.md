@@ -11,6 +11,15 @@ Telegram-бот «Мага» — собеседник с характером. �
 - иногда Мага сам встревает в разговор группы (не чаще раза в 15 минут);
 - `/toast [повод]`, `/advice [тема]`, `/roast` (ответом на сообщение), `/reset` — забыть разговор.
 
+## Премиум (Telegram Stars)
+
+- Бесплатно: `FREE_DAILY_USER` вопросов в день на человека (по умолчанию 5) и `FREE_DAILY_CHAT` на группу (40).
+- `/premium` в личке — личный премиум на 30 дней (`PRICE_USER`, 10⭐): почти без ограничений в личке и в любой группе.
+- `/premium` в группе — премиум для всей группы (`PRICE_GROUP`, 25⭐): один платит — болтают все, и Мага сам встревает в разговор.
+- Повторная покупка продлевает срок. `/status` — мой доступ, `/terms` — условия, `/paysupport` — помощь с оплатой.
+- Админы (`ADMIN_IDS`): бесплатный безлимит, `/admin` — оплаты и статистика, `/refund <id>` — вернуть звёзды, `/grant <дней>` — выдать премиум (ответом на сообщение или в группе).
+- Оплаты хранятся в Postgres (`DATABASE_URL`) или SQLite (`DB_PATH`).
+
 ## Запуск
 
 ```bash
@@ -31,8 +40,12 @@ docker run -d --restart unless-stopped \
 | `MODELS` | `tokenrouter:deepseek/deepseek-v4.1-flash-1017-free,google/gemma-4-31b-it:free,…,openrouter/free` | модели для текста, пробуются по очереди; префикс `tokenrouter:` — через TokenRouter |
 | `VISION_MODELS` | `google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,openrouter/free` | модели для фото |
 | `AUDIO_MODELS` | `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | модель для распознавания голосовых |
-| `DAILY_LIMIT_USER` | 20 | запросов в сутки от одного человека |
-| `DAILY_LIMIT_CHAT` | 100 | запросов в сутки на чат |
+| `ADMIN_IDS` | — | Telegram ID админов через запятую |
+| `DATABASE_URL` | — | Postgres для оплат (иначе SQLite `DB_PATH`) |
+| `FREE_DAILY_USER` / `FREE_DAILY_CHAT` | 5 / 40 | бесплатные запросы в сутки |
+| `PREMIUM_DAILY_USER` / `PREMIUM_DAILY_CHAT` | 150 / 600 | защита от спама для премиума |
+| `PRICE_USER` / `PRICE_GROUP` | 10 / 25 | цена в звёздах |
+| `ACCESS_DAYS` | 30 | срок премиума |
 | `INTERJECT_CHANCE` | 0.03 | шанс, что Мага сам встрянет в разговор (0 — выключить) |
 | `INTERJECT_COOLDOWN` | 900 | минимум секунд между такими репликами в одном чате |
 | `GROUP_CONTEXT` | 20 | сколько последних сообщений группы видит Мага |
